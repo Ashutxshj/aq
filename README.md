@@ -2,7 +2,7 @@
 
 Deterministic HTTP tool service for the Alcovia AI assistant (teens, parents, and coaches), enforcing strict caller authorization, `meta.json` time anchoring, and safe action validation.
 
-> **Status:** Core FastAPI implementation and 15 contract/safety tests are in place. The tests pass; final repository checks remain.
+> **Status:** Core FastAPI implementation and 15 contract/safety tests are in place.
 
 ## Tech Stack & How to Run
 
@@ -22,6 +22,27 @@ pytest -v
 **Endpoints:** `GET /tools` (model-facing schemas & descriptions) · `POST /tools/<tool_name>` · `POST /reset`
 
 Tool calls use `{ "caller_id": "...", "role": "teen|parent|coach", "args": { ... } }`. Responses always use the `{ "ok": true, "data": ... }` or `{ "ok": false, "error": { "code": "...", "message": "..." } }` envelope. All time comparisons use the fixed instant in `data/meta.json`.
+
+## Check the Endpoints with Sample Data
+
+Start the service locally, then run this in PowerShell from the repository root. It calls `GET /tools` and sends all eight requests from `data/sample_calls.json` to their matching `POST /tools/<tool>` routes:
+
+```powershell
+$baseUrl = "http://127.0.0.1:8000"
+$headers = @{}
+if ($env:ALCOVIA_API_TOKEN) { $headers.Authorization = "Bearer $env:ALCOVIA_API_TOKEN" }
+Invoke-RestMethod "$baseUrl/tools" -Headers $headers
+$samples = Get-Content data/sample_calls.json -Raw | ConvertFrom-Json
+foreach ($sample in $samples) {
+  $body = $sample.request | ConvertTo-Json -Depth 30 -Compress
+  Invoke-RestMethod -Method Post -Uri "$baseUrl/tools/$($sample.tool)" `
+    -Headers $headers -ContentType "application/json" -Body $body
+}
+```
+
+For a Vercel deployment, replace `$baseUrl` with its deployment URL and set `ALCOVIA_API_TOKEN` in **Project Settings → Environment Variables** (then redeploy). Send the same token in the `Authorization: Bearer <token>` header. Vercel deployments are blocked when the token is missing. The shared token protects the service endpoint; the trusted calling application must still authenticate each user before supplying `caller_id` and `role`.
+
+Vercel runtime logs use `/tmp`, which is temporary and local to a function instance. The demo's in-memory state and action log are not durable or shared across instances; use a persistent database before relying on action results in production.
 
 ## What Was Found in `data/`
 

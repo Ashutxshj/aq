@@ -1,4 +1,5 @@
 import json
+import os
 from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
@@ -9,7 +10,7 @@ from app.errors import ToolError
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
-ACTION_LOG = ROOT / "actions_log.jsonl"
+ACTION_LOG = Path("/tmp/actions_log.jsonl") if os.getenv("VERCEL") == "1" else ROOT / "actions_log.jsonl"
 _lock = RLock()
 
 

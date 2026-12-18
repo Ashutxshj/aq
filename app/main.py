@@ -1,4 +1,6 @@
 import json
+import hmac
+import os
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -19,6 +21,19 @@ def ok(data):
 
 def error(code: str, message: str):
     return {"ok": False, "error": {"code": code, "message": message}}
+
+
+@app.middleware("http")
+async def require_service_token(request: Request, call_next):
+    expected = os.getenv("ALCOVIA_API_TOKEN")
+    running_on_vercel = os.getenv("VERCEL") == "1"
+    if running_on_vercel and not expected:
+        return JSONResponse(status_code=200, content=error("forbidden", "API service token is not configured."))
+    if expected:
+        supplied = request.headers.get("authorization", "")
+        if not hmac.compare_digest(supplied, f"Bearer {expected}"):
+            return JSONResponse(status_code=200, content=error("forbidden", "A valid bearer token is required."))
+    return await call_next(request)
 
 
 @app.exception_handler(ToolError)
