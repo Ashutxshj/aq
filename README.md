@@ -2,13 +2,16 @@
 
 Deterministic HTTP tool service for the Alcovia AI assistant (teens, parents, and coaches), enforcing strict caller authorization, `meta.json` time anchoring, and safe action validation.
 
-> **Status:** Repository scaffolded and `data/` audited (`plan.md`, `architecture.md`, `agent.md`). Implementation pending.
+> **Status:** Core FastAPI implementation and 15 contract/safety tests are in place. The tests pass; final repository checks remain.
 
 ## Tech Stack & How to Run
 
 **Stack:** Python 3.12 · FastAPI · Uvicorn · Pydantic v2 · Pytest (in-memory store seeded from `data/` + `actions_log.jsonl`).
 
 ```bash
+# Install dependencies once
+pip install -r requirements.txt
+
 # Start the HTTP service (single command)
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 
@@ -17,6 +20,8 @@ pytest -v
 ```
 
 **Endpoints:** `GET /tools` (model-facing schemas & descriptions) · `POST /tools/<tool_name>` · `POST /reset`
+
+Tool calls use `{ "caller_id": "...", "role": "teen|parent|coach", "args": { ... } }`. Responses always use the `{ "ok": true, "data": ... }` or `{ "ok": false, "error": { "code": "...", "message": "..." } }` envelope. All time comparisons use the fixed instant in `data/meta.json`.
 
 ## What Was Found in `data/`
 
