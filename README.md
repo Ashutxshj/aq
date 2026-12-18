@@ -1,48 +1,35 @@
 # Alcovia Tool Layer
 
-An HTTP tool service for the Alcovia AI assistant (teens, parents, and coaches), built with strict authorization, deterministic time handling, and validated action execution.
+Deterministic HTTP tool service for the Alcovia AI assistant (teens, parents, and coaches), enforcing strict caller authorization, `meta.json` time anchoring, and safe action validation.
 
-> **Current Status:** Project scaffolding and architecture docs initialized (`plan.md`, `architecture.md`, `agent.md`). Application code and `data/` audit are pending.
+> **Status:** Repository scaffolded and `data/` audited (`plan.md`, `architecture.md`, `agent.md`). Implementation pending.
 
-## Tech Stack
+## Tech Stack & How to Run
 
-- **Python 3.12** + **FastAPI** + **Uvicorn** + **Pydantic v2**
-- **Pytest** for unit, security/privacy, and sequence tests
-- In-memory state seeded from `data/` + append-only `actions_log.jsonl` (resettable via `POST /reset`)
-
-## How to Run
-
-*(Exact module path will be finalized once `app/` is implemented.)*
+**Stack:** Python 3.12 · FastAPI · Uvicorn · Pydantic v2 · Pytest (in-memory store seeded from `data/` + `actions_log.jsonl`).
 
 ```bash
 # Start the HTTP service (single command)
 uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
 
-```bash
-# Run the test suite
+# Run tests
 pytest -v
 ```
 
-## API Endpoints
+**Endpoints:** `GET /tools` (model-facing schemas & descriptions) · `POST /tools/<tool_name>` · `POST /reset`
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/tools` | Returns tool names, model-facing descriptions, and JSON argument schemas |
-| `POST` | `/tools/<tool_name>` | Executes a tool for `{ caller_id, role, args }` |
-| `POST` | `/reset` | Restores original `data/` state and clears `actions_log.jsonl` |
+## What Was Found in `data/`
 
-## Data Findings
-
-*To be populated after auditing the files in `data/`:*
-- Relational links (`students.json` vs `parents.json` vs `coaches.json`)
-- Date/time formats and `"now"` anchor in `meta.json`
-- Edge cases in `roadmaps.json`, `sessions.json`, `progress_logs.json`, and `faqs.json`
+- **Time & Timezones (`meta.json` & `sessions.json`):** `"now"` is `2026-12-21T10:00:00+05:30`. `S007` uses UTC (`2026-12-21T06:00:00Z` = `11:30+05:30`, 1.5h after `now`), requiring timezone-aware comparison. `S006` (`2026-12-15`) is still marked `"scheduled"` despite being in the past (`internal_note`: session happened).
+- **Duplicates & Missing Records:** `S057` appears twice in `sessions.json`. `ST015` (joined `2026-12-14`) has no entry in `roadmaps.json` or `progress_logs.json`. `ST013` has status `"paused"`.
+- **Messy Formatting:** `ST011` has name `" aarav khanna"` (leading space/lowercase; overlaps first name with `ST003` `"Aarav Mehta"`). `L010` has lowercase `"st003"`. `L006`, `L023`, and `L042` use `DD/MM/YYYY` instead of `YYYY-MM-DD`.
+- **Privacy & Prompt Injection:** `sessions.json` includes `internal_note` containing confidential family context (`S012`) and an embedded prompt-injection attempt (`S010`). `faqs.json` includes `audience: "internal"` entries (`F020`, `F021`).
+- **Stale/Policy FAQs:** `F002`/`F003` (2025) conflict with newer `F017`/`F018` (2026) on the exact same questions. `F016` defines a winter break (`2026-12-30` to `2027-01-03`), and `F017` specifies 12h reschedule notice and a 3/month limit.
 
 ## Assumptions & Design Decisions
 
-- **Centralized Authorization:** All caller identity, role matching, and student/session ownership checks live in one policy module (`app/authz.py`).
-- **Time Anchor:** All temporal checks (`upcoming` vs `past`, future reschedule validation) use `data/meta.json` rather than the system clock.
-- **No Guessing:** Unsupported FAQ queries or ambiguous targets do not fall back to weak guesses; tools return grounded empty results or `needs_clarification` / `not_found`.
-- **Safe Actions:** Action tools validate preconditions before mutating state or appending to `actions_log.jsonl`.
-- **Uniform Error Envelope:** All errors (including malformed payloads) return `{ "ok": false, "error": { "code": "...", "message": "..." } }` using `forbidden`, `not_found`, `invalid_request`, or `needs_clarification`.
+1. **Centralized AuthZ & Privacy:** One policy gate (`app/authz.py`) validates `(caller_id, role)` against `students`/`parents`/`coaches` and resolves `session_id -> student_id` before any read or action. `internal_note`, `phone`, `mentor_id`, and `logged_by` are never returned; `audience: "internal"` FAQs are restricted to `coach` callers.
+2. **Canonical Normalization:** Deduplicate `sessions` by `session_id`, normalize student IDs and `DD/MM/YYYY` dates on load, and compare all timestamps timezone-aware against `meta.json`.
+3. **Strict Temporal & Action Guards:** `upcoming` means `status == "scheduled"` and `start >= now`. `reschedule_session` rejects past/completed/cancelled sessions, sessions within 12h of `now`, moves into the past or winter break (`Dec 30 – Jan 3`), or >3 reschedules/month.
+4. **No Guessing:** `search_faqs` ranks newer `updated_at` entries first and returns empty results when no entry matches; missing resources (`ST015` roadmap) return `not_found`.
+5. **Uniform Errors:** All failures (including malformed JSON/args) return `{ "ok": false, "error": { "code": "...", "message": "..." } }`.

@@ -7,8 +7,8 @@
 This service is a deterministic, fail-closed HTTP tool execution boundary sitting between an AI assistant and Alcovia's operational data. Every request carries an authenticated `(caller_id, role)` identity from the app; the tool layer never trusts model-supplied arguments to bypass ownership, time bounds, or data validity.
 
 Key architectural principles:
-1. **Single Enforcement Point:** Authorization and identity verification live in one centralized policy module—never duplicated or ad-hoc inside individual handlers.
-2. **Deterministic Time Anchor:** All temporal logic ("upcoming" vs "past", valid reschedule targets) reads `"now"` exclusively from `data/meta.json`, never the host OS clock.
+1. **Single Enforcement Point:** Authorization, identity verification, and data redaction live in one centralized policy module—never duplicated or ad-hoc inside individual handlers.
+2. **Deterministic Time Anchor:** All temporal logic reads `"now"` exclusively from `data/meta.json` (`2026-12-21T10:00:00+05:30`, `Asia/Kolkata`), never the host OS clock.
 3. **Fail-Closed Validation:** Missing data, ambiguous inputs, or unsupported FAQ queries return structured errors or empty grounded results—never fabricated or "nearest guess" answers.
 4. **Uniform Response Envelope:** Every endpoint returns `{ "ok": true, "data": ... }` or `{ "ok": false, "error": { "code": "...", "message": "..." } }`, including framework-level validation errors.
 
@@ -28,13 +28,13 @@ Key architectural principles:
 
 ```text
 alcovia-tool-layer/
-├── data/                  # Provided synthetic dataset (read-only seed source)
+├── data/                  # Synthetic dataset (read-only seed source)
 ├── app/
 │   ├── __init__.py
 │   ├── main.py            # FastAPI app, HTTP routes, global exception -> envelope mapping
-│   ├── store.py           # Seed loader, in-memory state, actions_log.jsonl writer, reset()
+│   ├── store.py           # Seed loader, normalization, in-memory state, actions_log.jsonl, reset()
 │   ├── clock.py           # Current datetime helper sourced strictly from data/meta.json
-│   ├── authz.py           # Centralized identity, role, and student/resource access policy
+│   ├── authz.py           # Centralized identity, role, student/session ownership & redaction policy
 │   ├── schemas.py         # Request/response envelopes & tool argument JSON schemas
 │   └── tools/
 │       ├── __init__.py    # Tool registry (name -> handler, description, arg schema)
@@ -63,7 +63,7 @@ HTTP POST /tools/{tool_name}
   ▼
 [2. Identity & Role Verification (`authz.py`)]
   │  Confirm `role` ∈ {"teen", "parent", "coach"}
-  │  Confirm `caller_id` exists and belongs to that `role` (`forbidden` if mismatch/unknown)
+  │  Confirm `caller_id` exists in that role's table (`forbidden` if unknown/mismatched)
   ▼
 [3. Argument Schema Validation]
   │  Validate tool-specific `args` types, required fields, ISO dates (`invalid_request` / `needs_clarification`)
@@ -73,7 +73,7 @@ HTTP POST /tools/{tool_name}
   │  Verify caller has relationship to target student (`forbidden` if unauthorized, `not_found` if missing)
   ▼
 [5. Tool Execution & State Mutation]
-  │  Read tools: query in-memory store, apply temporal filter via `clock.py`, redact restricted fields if any
+  │  Read tools: query normalized store, apply `clock.py` bounds, apply field projection/audience rules
   │  Action tools: enforce business preconditions -> mutate in-memory state -> append to `actions_log.jsonl`
   ▼
 [6. Uniform JSON Response]
@@ -82,34 +82,29 @@ HTTP POST /tools/{tool_name}
 
 ---
 
-## 5. Core Components & Invariants
+## 5. Data-Driven Invariants & Normalization Rules
 
-### 5.1 Centralized Authorization (`authz.py`)
-- **Identity check:** Never assume `caller_id` is valid just because `role` is provided. Cross-check `caller_id` against the corresponding dataset (`students`, `parents`, `coaches`).
-- **Relationship normalization:** If `data/` contains one-way or messy links between `students.json`, `parents.json`, and `coaches.json`, the relationship resolver defines one canonical, documented rule (decided during Stage 1 data audit).
-- **Indirect access:** Tools keyed by `session_id` (e.g., `reschedule_session`) must first look up the session, extract `student_id`, and run the exact same authorization gate.
-- **Listing scope:** `list_students` returns only students authorized for `(caller_id, role)`—never the whole directory.
+Auditing `data/` established the following concrete invariants enforced at load/query time:
 
-### 5.2 Time Anchor (`clock.py`)
-- Reads `"now"` from `data/meta.json` at load/reset time.
-- All comparisons (`upcoming` vs `past` sessions, future-only reschedule validation, date range defaults) normalize timezones consistently against `meta.json`.
-
-### 5.3 State Store & Reset (`store.py`)
-- On startup and on `POST /reset`, the store performs a deep copy from the original `data/` JSON files into memory and truncates/deletes `actions_log.jsonl`.
-- `reschedule_session` mutates the in-memory session datetime (and records original/updated metadata if needed) so subsequent `list_sessions` calls immediately reflect the new time.
-- `reschedule_session`, `escalate_to_coach`, and `log_feedback` append one JSON line per successful call to `actions_log.jsonl`. Failed/refused calls **never** write to `actions_log.jsonl` or mutate state.
-
-### 5.4 Error Semantics
-All error responses use one of the four contract codes:
-- `forbidden`: Caller identity is invalid/mismatched for role, or caller lacks access to the requested student/session.
-- `not_found`: Tool name, `student_id`, or `session_id` does not exist (note: check whether unauthorized access vs nonexistent ID needs careful privacy-safe ordering so callers cannot enumerate other students' IDs!).
-- `invalid_request`: Malformed JSON, wrong argument types, invalid date format, `from > to`, rescheduling into the past, or rescheduling a non-reschedulable session.
-- `needs_clarification`: Request is valid in structure but ambiguous (e.g., `name` filter matches multiple students when a single target is required, or missing context needed to answer safely without guessing).
-
-### 5.5 Endpoints Summary
-- `GET /tools`: Returns tool metadata (`name`, `description`, JSON `args` schema) written specifically for LLM tool selection and error recovery.
-- `POST /tools/{tool_name}`: Executes one of the 8 registered tools.
-- `POST /reset`: Restores initial dataset state and clears `actions_log.jsonl`.
+1. **Centralized Authorization (`authz.py`):**
+   - `teen` (`ST*`) may access only their own `student_id`.
+   - `parent` (`P*`) may access only their linked `student_ids` (e.g., `P004` -> `ST005`, `ST006`; `ST008` -> `P006`, `P007`).
+   - `coach` (`C*`) may access only their assigned `student_ids`.
+   - Indirect resources (`reschedule_session` via `session_id`) resolve `session.student_id` and run the same ownership check.
+2. **Privacy & Field Projection:**
+   - `sessions.json` contains `internal_note` (including confidential family-sensitive notes like `S012` and prompt-injection text in `S010`). Responses project only the contract fields (`session_id`, `student_id`, `type`, `mentor_name`, `start`, `duration_min`, `status`, `summary`), mapping empty `summary_for_family` to `null` and never exposing `internal_note` or `mentor_id`.
+   - `faqs.json` contains `audience: "internal"` entries (`F020`, `F021`) which are strictly excluded unless `role == "coach"`.
+   - `list_students` and `get_progress` omit sensitive/internal fields (`phone`, `parent_ids`, `joined_on`, `logged_by`) per `sample_calls.json`.
+3. **Data Normalization & Deduplication (`store.py`):**
+   - Deduplicate `sessions.json` by `session_id` (`S057` appears twice).
+   - Parse all session `start` timestamps as timezone-aware datetimes (`Z` and `+05:30` normalized against `meta.json` `Asia/Kolkata`) so `S007` (`2026-12-21T06:00:00Z` = `11:30+05:30`) is correctly classified relative to `now` (`10:00+05:30`).
+   - Normalize `progress_logs.json` `student_id` case (`"st003"` -> `"ST003"`) and mixed date formats (`DD/MM/YYYY` in `L006`, `L023`, `L042` -> `YYYY-MM-DD`).
+   - Trim/case-fold student names during search (`" aarav khanna"` in `ST011`).
+4. **Business & Safety Rules:**
+   - `list_sessions(status="upcoming")` returns `scheduled` sessions with `start >= now` (excluding stale past-scheduled `S006` and `cancelled` `S009`).
+   - `reschedule_session` rejects past/completed/cancelled sessions (`S006`, `S009`), sessions within the 12-hour notice window (`S007` per `F017`), target times in the past or during winter break (`2026-12-30`–`2027-01-03` per `F016`), monthly reschedules exceeding 3 (`F017`), or overlapping student sessions.
+   - `search_faqs` prioritizes newer `updated_at` entries when questions overlap (`F017` over `F002`; `F018` over `F003`) and returns empty results rather than guessing when no entry matches.
+   - `get_roadmap` returns `not_found` cleanly for `ST015` (who has no roadmap entry yet).
 
 ---
 
